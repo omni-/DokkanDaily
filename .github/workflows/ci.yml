@@ -196,12 +196,36 @@ jobs:
           docker build --build-arg BUILD_SHA=${{ github.sha }} -t ghcr.io/dokkandaily/dokkandaily:${{ github.sha }} .
           docker push ghcr.io/dokkandaily/dokkandaily:${{ github.sha }}
 
+      - name: Check whether this deployment changes the live unit list
+        id: units
+        shell: bash
+        run: |
+          # Compare with production so a release after a failed deployment still picks up the change.
+          current="$RUNNER_TEMP/current-units.json"
+          if curl --fail --silent --show-error --compressed --retry 2 --max-time 30 \
+            https://dokkandle.net/data/DokkanCharacterData.json -o "$current"; then
+            if cmp -s "$current" src/DokkanDaily/wwwroot/data/DokkanCharacterData.json; then
+              echo "Unit list unchanged."
+              exit 0
+            fi
+          else
+            echo "::warning::Could not read the live list. Let the builder compare its snapshot after deployment."
+          fi
+          echo "sync=true" >> "$GITHUB_OUTPUT"
+
       - name: Deploy to Azure Web App
         uses: azure/webapps-deploy@v3
         with:
           app-name: DokkanDaily
           publish-profile: ${{ secrets.DOKKANDAILYPUBLISHSETTINGS }}
           images: ghcr.io/dokkandaily/dokkandaily:${{ github.sha }}
+
+      - name: Sync the team builder with the deployed unit list
+        if: steps.units.outputs.sync == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.DOKKANTEAMS_DISPATCH_TOKEN }}
+        run: |
+          gh workflow run sync-units.yml --repo omni-/dokkanteams --ref main -f daily_sha="$GITHUB_SHA"
 
   db-deploy:
     runs-on: windows-latest
